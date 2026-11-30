@@ -1,10 +1,12 @@
-"""Check embedded CUDA selection without running environment setup."""
+"""Check embedded CUDA selection and package terminal input without running environment setup."""
 import ast
 import re
+import runpy
 import subprocess
 import unittest
-from types import ModuleType
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import ModuleType
 from unittest.mock import Mock
 
 SOURCE = Path(__file__).resolve().parents[1] / "create_python_env.bat"
@@ -80,6 +82,64 @@ class CudaSelectionTests(unittest.TestCase):
         exec(compile(ast.Module(body=[assignment], type_ignores=[]), str(SOURCE), "exec"),
              self.namespace)
         self.assertTrue(self.namespace["needs_nvidia_gpu"]("cupy-cuda[ctk]>=13"))
+
+
+class PackageTerminalTests(unittest.TestCase):
+    def setUp(self):
+        source = SOURCE.read_text(encoding="ascii")
+        terminal = source.split("# BEGIN PACKAGE TERMINAL\n", 1)[1].split("# END PACKAGE TERMINAL", 1)[0]
+        self.runner = Mock()
+        self.runner.run.return_value = Mock(returncode=0, stdout="", stderr="")
+        self.refresh_lock_file = Mock()
+        temp = TemporaryDirectory(prefix="package terminal ")
+        self.addCleanup(temp.cleanup)
+        terminal_path = Path(temp.name) / "package_terminal.py"
+        terminal_path.write_text(terminal, encoding="ascii")
+        self.handle = runpy.run_path(str(terminal_path))["handle"]
+        self.handle.__globals__.update(subprocess=self.runner, refresh_lock_file=self.refresh_lock_file)
+        self.requirements = terminal_path.with_name("requirements.txt")
+        self.requirements.touch()
+
+    def test_pasted_path_and_installer_commands(self):
+        for command in (
+            str(self.requirements),
+            f'"{self.requirements}"',
+            f'install "{self.requirements}"',
+            f'pip install -r "{self.requirements}"',
+            f'uv pip install --requirement "{self.requirements}"',
+        ):
+            for use_uv in (False, True):
+                with self.subTest(command=command, use_uv=use_uv):
+                    self.runner.reset_mock()
+                    self.refresh_lock_file.reset_mock()
+                    self.runner.call.side_effect = [int(not use_uv), 0]
+                    self.assertTrue(self.handle(command))
+                    python = self.handle.__globals__["PYTHON"]
+                    if use_uv:
+                        install = [python, "-m", "uv", "pip", "install", "--python", python]
+                    else:
+                        install = [python, "-m", "pip", "install"]
+                    option = "--requirement" if " --requirement " in command else "-r"
+                    args = [option, str(self.requirements)]
+                    self.runner.call.assert_called_with(install + args)
+                    self.refresh_lock_file.assert_called_once_with()
+                    if use_uv:
+                        self.runner.run.assert_called_once_with(
+                            install + ["--dry-run"] + args, capture_output=True, text=True
+                        )
+                    else:
+                        self.runner.run.assert_not_called()
+
+    def test_local_archives_still_install_directly(self):
+        for filename in ("example-1.0-py3-none-any.whl", "example-1.0.tar.gz"):
+            with self.subTest(filename=filename):
+                archive = self.requirements.with_name(filename)
+                archive.touch()
+                self.runner.call.side_effect = [1, 0]
+                self.assertTrue(self.handle(f'"{archive}"'))
+                self.runner.call.assert_called_with(
+                    [self.handle.__globals__["PYTHON"], "-m", "pip", "install", str(archive)]
+                )
 
 
 if __name__ == "__main__":

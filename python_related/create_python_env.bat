@@ -97,7 +97,7 @@ CALL :process_args %* || goto :fail
 for /f "delims=" %%D in ('powershell -NoProfile -Command "[Environment]::GetFolderPath('MyDocuments')"') do SET "documents_path=%%D"
 IF NOT DEFINED documents_path SET "documents_path=%USERPROFILE%\Documents"
 SET "def_env_path=%documents_path%\python_envs\default_env"
-SET "def_version=3"
+SET "def_version=3.14"
 SET "def_install_notebook_support=Y"
 SET "def_set_vscode_default=N"
 SET "def_set_vscode_search_path=N"
@@ -1838,8 +1838,10 @@ COMMAND_WORDS = {
     "add", "conda", "freeze", "git", "install", "list", "mamba", "npm", "pip", "pip3", "pipenv", "pipx",
     "poetry", "py", "python", "python3", "remove", "run", "show", "sync", "uninstall", "update", "upgrade", "uv",
 }
-HELP = """
+HELP = r"""
  numpy pandas "scipy<2"   install packages (install ... also works)
+ C:\path\requirements.txt  install from a requirements file
+ install -r "C:\my files\requirements.txt"  also install from a requirements file
  uninstall NAME           remove packages
  update NAME              update packages
  update all               update everything in this environment
@@ -1929,6 +1931,8 @@ def confirm(question):
 
 
 def install(args, upgrade=False):
+    if not upgrade and len(args) == 1 and _is_requirements_file(args[0]):
+        args = ["-r", args[0]]
     if not any(not arg.startswith("-") for arg in args):
         say("Add one or more package names.", RED)
         return
@@ -2018,6 +2022,8 @@ def handle(line):
         run_read_only(verb, args)
     elif had_prefix:
         say("Not supported here: " + verb + ". Type help for options.", RED)
+    elif len(tokens) > 1 and _is_requirements_file(line.strip()):
+        install(["-r", line.strip()])
     else:
         commands = [token for token in tokens if token.lower() in COMMAND_WORDS]
         if commands:
@@ -2050,7 +2056,7 @@ def main():
     print(HELP)
     while True:
         try:
-            line = input("Package(s) or command: ")
+            line = input("Package(s), requirements file, or command: ")
         except (EOFError, KeyboardInterrupt):
             return
         try:
@@ -2060,6 +2066,23 @@ def main():
             say("Could not read that input: {0}".format(exc), RED)
         except KeyboardInterrupt:
             say("Cancelled.", RED)
+
+
+# --- Private helpers ---
+
+
+def _is_requirements_file(value):
+    """Recognize a local file while preserving direct wheel and sdist installs."""
+    archive_suffixes = (
+        ".whl", ".zip", ".tar", ".tar.gz", ".tar.bz2", ".tar.xz",
+        ".tar.lz", ".tar.lzma", ".tgz", ".tbz", ".txz", ".tlz",
+    )
+    if value.startswith("-") or value.lower().endswith(archive_suffixes):
+        return False
+    try:
+        return Path(value).is_file()
+    except OSError:
+        return False
 
 
 if __name__ == "__main__":
