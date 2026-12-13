@@ -198,12 +198,13 @@ IF "%env_name%"=="" (
 IF NOT DEFINED vscode_interpreter_path SET "vscode_interpreter_path=%env_path%\Scripts\python.exe"
 IF NOT DEFINED vscode_env_search_path SET "vscode_env_search_path=%env_parent_path%"
 
+CALL :check_environment_target || exit /b 1
+
 :: Keep the default cache on the environment drive so uv can hardlink wheels.
 :: An explicitly configured cache directory takes precedence.
 IF NOT DEFINED UV_CACHE_DIR SET "UV_CACHE_DIR=%env_parent_path%\.uv-cache"
 CALL :use_pip_index_for_uv
 CALL :ensure_uv_tool || goto :fail
-CALL :resolve_python_version || goto :fail
 
 :: ---------------------------------------------------------------------------
 :: Create and configure environment
@@ -231,28 +232,9 @@ echo:!GREEN!Start Menu shortcuts: python=%start_python% packages=%start_install%
 echo:!GREEN!Put environment first in user PATH: %add_to_path%!RESET!
 echo:
 
-SET "venv_python_version=%version%"
-
-:: Create and activate venv.
-IF EXIST "%env_path%" (
-  CALL :existing_env_is_empty
-  IF ERRORLEVEL 1 (
-    CALL :existing_env_matches_version
-    IF ERRORLEVEL 1 (
-      CALL :fail_existing_env_reuse || goto :fail
-      CALL :ensure_python || goto :fail
-      CALL :create_venv || goto :fail
-      echo:!GREEN!--Created python environment--!RESET!
-    ) ELSE (
-      echo:!GREEN!--Environment already exists with Python !venv_python_version!--!RESET!
-      echo:
-    )
-  ) ELSE (
-    echo:!GREEN!--Environment folder exists and is empty--!RESET!
-    CALL :ensure_python || goto :fail
-    CALL :create_venv || goto :fail
-    echo:!GREEN!--Created python environment--!RESET!
-  )
+IF DEFINED venv_python_version (
+  echo:!GREEN!--Environment already exists with Python !venv_python_version!--!RESET!
+  echo:
 ) ELSE (
   CALL :ensure_python || goto :fail
   CALL :create_venv || goto :fail
@@ -515,6 +497,7 @@ exit /b 0
     set "existing_env_warning=Cannot read the existing environment Python version. The folder might not be a Python virtual environment."
     echo:
     CALL :print_red !existing_env_problem!
+    CALL :print_red   Environment path: "%env_path%"
     CALL :print_red !existing_env_warning!
     exit /b 1
   )
@@ -549,10 +532,9 @@ exit /b 0
   CALL :print_red   Environment path: "%env_path%"
   CALL :print_red   Existing version:  !existing_env_python_version!
   IF /I "%exact_version_requested%"=="Y" (
-    CALL :print_red   Required version:  %version%
+    CALL :print_red   Required version:  %version_request%
   ) ELSE IF DEFINED version_request (
     CALL :print_red   Required version:  Any Python %version_request%.x compatible version
-    CALL :print_red   New environments use: %version%
   )
   IF NOT "!existing_env_warning!"=="" (
     CALL :print_red   Warning: !existing_env_warning!
@@ -564,7 +546,7 @@ exit /b 0
   IF "!actual_version!"=="" exit /b 1
   IF NOT DEFINED version_request exit /b 0
   IF /I "%exact_version_requested%"=="Y" (
-    IF "!actual_version!"=="%version%" exit /b 0
+    IF "!actual_version!"=="%version_request%" exit /b 0
     exit /b 1
   )
   set "request_major="
@@ -616,23 +598,6 @@ exit /b 0
       for /f "tokens=* delims= " %%V in ("!cfg_value!") do set "%~1=%%V"
     )
   )
-  exit /b 0
-
-:fail_existing_env_reuse
-  echo:
-  CALL :print_red --Cannot reuse existing environment--
-  CALL :print_red --Delete or empty that folder. Press any key afterwards to continue.
-:wait_for_existing_env_reuse
-  pause > nul
-  IF EXIST "%env_path%" (
-    CALL :existing_env_is_empty
-    IF ERRORLEVEL 1 (
-      echo:
-      CALL :print_red --Folder is still not empty. Delete or empty it, then press any key to check again.
-      GOTO wait_for_existing_env_reuse
-    )
-  )
-  echo:
   exit /b 0
 
 :prompt_environment_settings
@@ -723,31 +688,20 @@ exit /b 0
   CALL :print_red You can install it yourself with: winget install astral-sh.uv
   exit /b 1
 
-:resolve_python_version
+:check_environment_target
   set "version_request=%version%"
   set "exact_version_requested=N"
   for /f "tokens=1-3 delims=." %%A in ("%version_request%") do (
     IF NOT "%%C"=="" set "exact_version_requested=Y"
   )
-  set "existing_env_python_version_for_request="
-  IF EXIST "%env_path%\Scripts\python.exe" (
-    CALL :read_python_version "%env_path%\Scripts\python.exe" existing_env_python_version_for_request
-    CALL :version_matches_request "!existing_env_python_version_for_request!"
-    IF NOT ERRORLEVEL 1 (
-      set "version=!existing_env_python_version_for_request!"
-      exit /b 0
-    )
-    IF "!existing_env_python_version_for_request!"=="" (
-      CALL :read_venv_cfg_version existing_env_python_version_for_request
-      CALL :version_matches_request "!existing_env_python_version_for_request!"
-      IF NOT ERRORLEVEL 1 (
-        set "version=!existing_env_python_version_for_request!"
-        exit /b 0
-      )
-    )
-  )
-  CALL :ensure_python
-  exit /b %ERRORLEVEL%
+  set "venv_python_version="
+  IF NOT EXIST "%env_path%" exit /b 0
+  CALL :existing_env_is_empty
+  IF NOT ERRORLEVEL 1 exit /b 0
+  CALL :existing_env_matches_version
+  IF NOT ERRORLEVEL 1 exit /b 0
+  CALL :print_red Choose another path to create a new environment.
+  exit /b 1
 
 :find_installed_python
   set "python_exe="
@@ -788,6 +742,12 @@ exit /b 0
   exit /b 0
 
 :create_venv
+  REM Python setup can take time. Check again in case the target has changed.
+  CALL :existing_env_is_empty
+  IF ERRORLEVEL 1 (
+    CALL :print_red [Error] The target folder is now nonempty: "%env_path%". Choose another environment path.
+    exit /b 1
+  )
   del "%env_path%\_python_env_setup_problem.txt" >nul 2>&1
   IF NOT DEFINED python_exe (
     CALL :print_red [Error] No verified Python %version% executable path is available for creating the environment.
