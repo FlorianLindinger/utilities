@@ -61,8 +61,9 @@ CALL :process_args %* || goto :fail
 :: --packages "PKG PKG"     Exact package list instead of the profiles below, separated by spaces,
 ::                         e.g. "numpy>=2 scipy". Packages that only work on NVIDIA GPUs
 ::                         are left out when this computer has no NVIDIA GPU.
-:: --version VERSION        Python version to use. Reuses the newest compatible installed Python,
+:: --version VERSION        Python version to use. Uses the newest compatible installed Python for new environments,
 ::                         otherwise uv installs the newest compatible release; e.g. 3, 3.13, 3.13.5.
+::                         Blank reuses any existing Python or uses the default for a new environment.
 :: --vscode-default Y|N     Make VS Code use this environment by default for Python files.
 :: --vscode-search-path Y|N Let VS Code discover environments in this environment folder.
 :: --notebook-support Y|N   Install the jupyter profile so this environment can run notebooks.
@@ -145,7 +146,6 @@ IF "%env_path%"=="" SET "env_path=%def_env_path%"
 IF DEFINED create_desktop_shortcuts for %%S in (python install terminal) do IF NOT DEFINED desktop_%%S SET "desktop_%%S=%create_desktop_shortcuts%"
 IF DEFINED create_start_menu_shortcuts for %%S in (python install terminal) do IF NOT DEFINED start_%%S SET "start_%%S=%create_start_menu_shortcuts%"
 IF /I "%skip_settings_dialog%"=="Y" (
-  IF "%version%"=="" SET "version=%def_version%"
   IF "%install_notebook_support%"=="" SET "install_notebook_support=%def_install_notebook_support%"
   IF "%set_vscode_default%"=="" SET "set_vscode_default=%def_set_vscode_default%"
   IF "%set_vscode_search_path%"=="" SET "set_vscode_search_path=%def_set_vscode_search_path%"
@@ -214,7 +214,11 @@ CALL :resolve_python_version || goto :fail
 echo:!GREEN!--Settings--!RESET!
 echo:
 echo:!GREEN!Environment path: %env_path%!RESET!
-echo:!GREEN!Python version request: %version_request%!RESET!
+IF DEFINED version_request (
+  echo:!GREEN!Python version request: %version_request%!RESET!
+) ELSE (
+  echo:!GREEN!Python version request: automatic ^(new environments use %def_version%^)!RESET!
+)
 echo:!GREEN!Python packages: !packages!!RESET!
 echo:!GREEN!Set VS Code default interpreter: %set_vscode_default%!RESET!
 IF /I "%set_vscode_default%"=="Y" echo:!GREEN!  Interpreter path: %vscode_interpreter_path%!RESET!
@@ -240,7 +244,7 @@ IF EXIST "%env_path%" (
       CALL :create_venv || goto :fail
       echo:!GREEN!--Created python environment--!RESET!
     ) ELSE (
-      echo:!GREEN!--Environment already exists with Python %venv_python_version%--!RESET!
+      echo:!GREEN!--Environment already exists with Python !venv_python_version!--!RESET!
       echo:
     )
   ) ELSE (
@@ -435,7 +439,7 @@ exit /b 0
   IF "%~1"=="--add-to-path" SET "arg_target=add_to_path"
   IF NOT DEFINED arg_target GOTO process_args_not_value_flag
   IF NOT "%~2"=="" GOTO process_args_flag_has_text
-  :: An explicit "" still selects the default; only a missing argument is an error.
+  :: Allow an explicit ""; only a missing argument is an error.
   IF "%2"=="" GOTO process_args_missing_value
   GOTO process_args_store_flag
 :process_args_flag_has_text
@@ -535,14 +539,18 @@ exit /b 0
     set "existing_env_python_version=unknown"
     set "existing_env_warning=Scripts\python.exe did not report a Python version and pyvenv.cfg did not provide a version. The folder might not be a valid Python virtual environment."
   )
-  set "existing_env_problem=Existing environment Python version does not match the requested version."
+  IF DEFINED version_request (
+    set "existing_env_problem=Existing environment Python version does not match the requested version."
+  ) ELSE (
+    set "existing_env_problem=Cannot determine the existing environment Python version."
+  )
   echo:
   CALL :print_red !existing_env_problem!
   CALL :print_red   Environment path: "%env_path%"
   CALL :print_red   Existing version:  !existing_env_python_version!
   IF /I "%exact_version_requested%"=="Y" (
     CALL :print_red   Required version:  %version%
-  ) ELSE (
+  ) ELSE IF DEFINED version_request (
     CALL :print_red   Required version:  Any Python %version_request%.x compatible version
     CALL :print_red   New environments use: %version%
   )
@@ -554,6 +562,7 @@ exit /b 0
 :version_matches_request
   set "actual_version=%~1"
   IF "!actual_version!"=="" exit /b 1
+  IF NOT DEFINED version_request exit /b 0
   IF /I "%exact_version_requested%"=="Y" (
     IF "!actual_version!"=="%version%" exit /b 0
     exit /b 1
@@ -629,7 +638,6 @@ exit /b 0
 :prompt_environment_settings
   IF "%env_path%"=="" set "env_path=%def_env_path%"
   IF NOT DEFINED packages set "packages=%def_packages%"
-  IF "%version%"=="" set "version=%def_version%"
   IF "%install_notebook_support%"=="" set "install_notebook_support=%def_install_notebook_support%"
   IF "%set_vscode_default%"=="" set "set_vscode_default=%def_set_vscode_default%"
   IF "%set_vscode_search_path%"=="" set "set_vscode_search_path=%def_set_vscode_search_path%"
@@ -648,7 +656,6 @@ exit /b 0
 :settings_dialog_finished
   IF "%cancelled%"=="1" exit /b 2
   IF "%env_path%"=="" set "env_path=%def_env_path%"
-  IF "%version%"=="" set "version=%def_version%"
   exit /b 0
 
 :normalize_yes_no
@@ -746,7 +753,7 @@ exit /b 0
   set "python_exe="
   REM uv lists newest first. Stable default builds named python.exe are preferred
   REM over free-threaded builds, pre-releases, and the Python Install Manager aliases.
-  for /f "tokens=1,* delims=|" %%A in ('powershell -NoProfile -Command "$arch=if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }; $json=(& $env:uv_exe python list $env:version_request --only-installed --output-format json 2>$null | Out-String); foreach ($p in (ConvertFrom-Json $json)) { if ($p.implementation -eq 'cpython' -and $p.variant -eq 'default' -and $p.arch -eq $arch -and $p.version -match '^\d+\.\d+\.\d+$' -and (Split-Path -Leaf $p.path) -eq 'python.exe' -and (Test-Path -LiteralPath $p.path)) { Write-Output ($p.version + '|' + $p.path); exit 0 } }"') do (
+  for /f "tokens=1,* delims=|" %%A in ('powershell -NoProfile -Command "$arch=if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }; $json=(& $env:uv_exe python list $env:python_install_request --only-installed --output-format json 2>$null | Out-String); foreach ($p in (ConvertFrom-Json $json)) { if ($p.implementation -eq 'cpython' -and $p.variant -eq 'default' -and $p.arch -eq $arch -and $p.version -match '^\d+\.\d+\.\d+$' -and (Split-Path -Leaf $p.path) -eq 'python.exe' -and (Test-Path -LiteralPath $p.path)) { Write-Output ($p.version + '|' + $p.path); exit 0 } }"') do (
     set "version=%%A"
     set "python_exe=%%B"
   )
@@ -754,20 +761,22 @@ exit /b 0
 
 :ensure_python
   IF DEFINED python_exe exit /b 0
+  set "python_install_request=%version_request%"
+  IF NOT DEFINED python_install_request set "python_install_request=%def_version%"
   CALL :find_installed_python
   IF DEFINED python_exe (
     echo:!GREEN!--Compatible Python !version! already installed on computer--!RESET!
   ) ELSE (
-    echo:!GREEN!--Installing Python %version_request% with uv--!RESET!
+    echo:!GREEN!--Installing Python %python_install_request% with uv--!RESET!
     echo:
-    "%uv_exe%" python install "%version_request%"
+    "%uv_exe%" python install "%python_install_request%"
     IF ERRORLEVEL 1 (
-      CALL :print_red [Error] uv could not install Python %version_request%.
+      CALL :print_red [Error] uv could not install Python %python_install_request%.
       exit /b 1
     )
     CALL :find_installed_python
     IF NOT DEFINED python_exe (
-      CALL :print_red [Error] uv finished, but no stable Python matching %version_request% was found.
+      CALL :print_red [Error] uv finished, but no stable Python matching %python_install_request% was found.
       exit /b 1
     )
     echo:
@@ -1011,7 +1020,7 @@ $pathText.Size=New-Object System.Drawing.Size(580,22);
 $pathText.Text=$env:env_path;
 $form.Controls.Add($pathText);
 $versionLabel=New-Object System.Windows.Forms.Label;
-$versionLabel.Text='Python version (chooses installed if compatible, else newest compatible):';
+$versionLabel.Text='Python version (blank reuses any existing version or uses the default for a new env):';
 $versionLabel.Location=New-Object System.Drawing.Point(12,96);
 $versionLabel.Size=New-Object System.Drawing.Size(583,20);
 $form.Controls.Add($versionLabel);
@@ -1223,7 +1232,6 @@ $result=$form.ShowDialog();
 if ($result -eq [System.Windows.Forms.DialogResult]::OK) { $ep=$pathText.Text.Trim();
 if (-not $ep) { $ep=$env:def_env_path };
 $pv=$text.Text.Trim();
-if (-not $pv) { $pv=$env:def_version };
 $parts=@();
 foreach ($b in $profileBoxes) { if ($b.Checked -and $b.Text -ne 'jupyter') { $parts+=$b.Tag.Text } };
 $parts+=$extraText.Text;

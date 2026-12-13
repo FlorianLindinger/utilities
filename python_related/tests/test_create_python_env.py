@@ -1,8 +1,9 @@
-"""Check embedded CUDA selection and package terminal input without running environment setup."""
+"""Check version selection, CUDA selection, and package terminal input."""
 import ast
 import re
 import runpy
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +11,64 @@ from types import ModuleType
 from unittest.mock import Mock
 
 SOURCE = Path(__file__).resolve().parents[1] / "create_python_env.bat"
+
+
+@unittest.skipUnless(sys.platform == "win32", "requires Windows cmd.exe")
+class PythonVersionSelectionTests(unittest.TestCase):
+    def test_selects_existing_python_or_creation_default(self):
+        source = SOURCE.read_text(encoding="ascii")
+        setup = source.split("\n:: Create and configure environment\n", 1)[0]
+        setup = setup.replace("CALL :ensure_uv_tool || goto :fail\n", "")
+        routines = source[source.index("\n:process_args\n"):source.index("\n# BEGIN ENV SETTINGS\n")]
+        routines = re.sub(
+            r"\n:read_python_version\n.*?(?=\n:read_venv_cfg_version\n)",
+            '\n:read_python_version\nset "%~2=3.12.9"\nexit /b 0\n',
+            routines,
+            flags=re.S,
+        )
+        routines = re.sub(
+            r"\n:find_installed_python\n.*?(?=\n:ensure_python\n)",
+            "\n:find_installed_python\n"
+            'if not defined python_install_request set "python_install_request=!version_request!"\n'
+            'set "version=!python_install_request!.0"\n'
+            'set "python_exe=unused"\n'
+            "exit /b 0\n",
+            routines,
+            flags=re.S,
+        )
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            existing = root / "existing"
+            scripts = existing / "Scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "python.exe").touch()
+            probe = root / "probe.cmd"
+            probe.write_text(
+                setup + '\necho(SELECTED=!version!\n'
+                'if exist "!env_path!" call :existing_env_matches_version\n'
+                'exit /b !errorlevel!\n'
+                + routines +
+                '\n:fail\nexit /b 2\n',
+                encoding="ascii",
+            )
+            for path, version_flag, expected, status in (
+                (existing, "", "3.12.9", 0),
+                (existing, ' --version ""', "3.12.9", 0),
+                (existing, " --version 3.12", "3.12.9", 0),
+                (existing, " --version 3.14", "3.14.0", 1),
+                (root / "new", ' --version ""', "3.14.0", 0),
+            ):
+                with self.subTest(path=path.name, version_flag=version_flag):
+                    result = subprocess.run(
+                        f'cmd.exe /d /c {probe.name} --path "{path}"{version_flag}',
+                        cwd=root,
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                    )
+                    output = result.stdout + result.stderr
+                    self.assertIn(f"SELECTED={expected}", output)
+                    self.assertEqual(result.returncode, status, output)
 
 
 class CudaSelectionTests(unittest.TestCase):
