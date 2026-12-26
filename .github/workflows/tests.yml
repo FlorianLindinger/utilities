@@ -28,6 +28,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v10.3.3
+      - name: Install Ruff  # without it, the Ruff hook test is skipped
+        run: uv tool install ruff
       - name: Run the tests
         shell: cmd
         env:
