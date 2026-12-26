@@ -42,6 +42,7 @@ echo:%UTIL_UI_INFO%          release.bat major%UTIL_UI_RESET%
 echo:%UTIL_UI_INFO%          release.bat v1.2%UTIL_UI_RESET%
 echo:%UTIL_UI_INFO%Uploads five local setup files and a freshly exported VS Code profile.%UTIL_UI_RESET%
 echo:%UTIL_UI_INFO%Targets the current Git commit, which must already exist on GitHub.%UTIL_UI_RESET%
+echo:%UTIL_UI_INFO%Runs run_tests.bat first and publishes nothing if a test fails.%UTIL_UI_RESET%
 echo:%UTIL_UI_INFO%Requires GitHub CLI: install gh, then run gh auth login.%UTIL_UI_RESET%
 echo:%UTIL_UI_INFO%Bumps use the highest remote version tag; no tags: minor = v0.1, major = v1.0.%UTIL_UI_RESET%
 echo:%UTIL_UI_INFO%--dry-run previews without publishing; bumps still read remote Git tags.%UTIL_UI_RESET%
@@ -125,6 +126,9 @@ try {
     if (-not (Get-Command gh.exe -ErrorAction SilentlyContinue)) {
         throw 'GitHub CLI is required. Install gh, then run gh auth login.'
     }
+    Write-Host 'Running the tests before publishing...' @infoStyle
+    & (Join-Path $root 'run_tests.bat')
+    if ($LASTEXITCODE -ne 0) { throw 'Tests failed; nothing was published.' }
     Push-Location -LiteralPath $root
     try {
         & gh.exe auth status --hostname github.com

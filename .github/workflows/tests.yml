@@ -1,0 +1,37 @@
+# Runs all tests on Windows for every push to main and every pull request.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:  # a new push cancels the run for the previous one
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Python ${{ matrix.python }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.3.3
+      - name: Run the tests
+        shell: cmd
+        env:
+          UTILITIES_TEST_PYTHON: ${{ matrix.python }}
+          TEMP: ${{ runner.temp }}  # the default is a shortened path (RUNNER~1)
+          TMP: ${{ runner.temp }}
+        run: .\run_tests.bat
