@@ -199,7 +199,6 @@
   },
   // =====================================
   // Ruff - extension - formatter/linter settings (python)
-  "ruff.configuration": "D:/Users/IRScope/Documents/Repositories/utilities/python_related/good_Ruff_settings.toml", // Shared Ruff config; precedence set below.
   "ruff.configurationPreference": "filesystemFirst", // Local TOML wins; editorFirst reverses, editorOnly skips TOML.
   "ruff.lint.enable": true, // Enable linting independently of formatting.
   "ruff.lint.preview": false,

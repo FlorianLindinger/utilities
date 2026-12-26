@@ -153,7 +153,7 @@ class FilterSyncSettingsTest(unittest.TestCase):
         storage.parent.mkdir(parents=True)
         storage.write_text("{}", encoding="utf-8")
         local = user / "settings.json"
-        settings = '{"python.defaultInterpreterPath":"local", "editor.fontSize":14}'
+        settings = '{"python.defaultInterpreterPath":"local", "ruff.configuration":"D:/a.toml", "editor.fontSize":14}'
         local.write_text(settings, encoding="utf-8")
         os.utime(local, (1, 1))
         snapshot = user / "sync" / "settings" / "lastSyncsettings.json"
@@ -169,6 +169,8 @@ class FilterSyncSettingsTest(unittest.TestCase):
             )
             output = export(args)
         self.assertNotIn("defaultInterpreterPath", profile_settings)
+        self.assertNotIn("ruff.configuration", profile_settings)
+        self.assertIn("editor.fontSize", profile_settings)
         self.assertEqual(output.read_text(encoding="utf-8"), profile_settings + "\n")
 
     def test_newer_local_comments_and_excluded_changes_do_not_block_export(self):

@@ -11,7 +11,13 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from filter_sync_settings import extension_manifests, filter_settings, restore_section_comments, settings_values
+from filter_sync_settings import (
+    extension_manifests,
+    filter_settings,
+    remove_local_settings,
+    restore_section_comments,
+    settings_values,
+)
 
 
 def read_json(path: Path):
@@ -99,6 +105,7 @@ def synced_settings(user: Path, profile: dict, settings_file: Path) -> str:
         raise RuntimeError("Local synced setting values differ from Settings Sync. Let VS Code sync, then rerun.")
     else:
         payload["settings"] = restore_section_comments(snapshot_settings, local_settings)
+    payload["settings"] = remove_local_settings(payload["settings"])
     return json.dumps(payload, ensure_ascii=False)
 
 

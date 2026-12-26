@@ -12,6 +12,8 @@ import shutil
 from collections.abc import Iterable
 from pathlib import Path
 
+# These sync between the user's computers but hold a local path, so exports omit them.
+LOCAL_SETTINGS = ["ruff.configuration"]
 _TOKEN = re.compile(r'\s+|//[^\r\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|[^\s{}\[\],:]+|[{}\[\],:]')
 
 
@@ -133,6 +135,11 @@ def restore_section_comments(settings: str, local_settings: str) -> str:
     for start, end, replacement in sorted(edits, reverse=True):
         settings = settings[:start] + replacement + settings[end:]
     return settings
+
+
+def remove_local_settings(settings: str) -> str:
+    """Remove LOCAL_SETTINGS; comments and other values stay."""
+    return filter_settings(settings, [], json.dumps({"settingsSync.ignoredSettings": LOCAL_SETTINGS}))
 
 
 def extension_manifests() -> Iterable[Path]:

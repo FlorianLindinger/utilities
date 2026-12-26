@@ -41,7 +41,10 @@ echo:%UTIL_UI_INFO%Examples: release.bat minor --dry-run%UTIL_UI_RESET%
 echo:%UTIL_UI_INFO%          release.bat major%UTIL_UI_RESET%
 echo:%UTIL_UI_INFO%          release.bat v1.2%UTIL_UI_RESET%
 echo:%UTIL_UI_INFO%Uploads five local setup files and a freshly exported VS Code profile.%UTIL_UI_RESET%
+echo:%UTIL_UI_INFO%Stops if a file contains a path of this computer.%UTIL_UI_RESET%
 echo:%UTIL_UI_INFO%Targets the current Git commit, which must already exist on GitHub.%UTIL_UI_RESET%
+echo:%UTIL_UI_INFO%Uses the version's or the "unreleased" section of CHANGELOG.md as release notes.%UTIL_UI_RESET%
+echo:%UTIL_UI_INFO%Gives an "unreleased" section the version and date, then commits and pushes that.%UTIL_UI_RESET%
 echo:%UTIL_UI_INFO%Runs run_tests.bat first and publishes nothing if a test fails.%UTIL_UI_RESET%
 echo:%UTIL_UI_INFO%Requires GitHub CLI: install gh, then run gh auth login.%UTIL_UI_RESET%
 echo:%UTIL_UI_INFO%Bumps use the highest remote version tag; no tags: minor = v0.1, major = v1.0.%UTIL_UI_RESET%
@@ -50,6 +53,7 @@ exit /b 0
 
 # POWERSHELL_PAYLOAD
 $ErrorActionPreference = 'Stop'
+$work = Join-Path ([IO.Path]::GetTempPath()) ('utilities-release-' + [guid]::NewGuid().ToString('N'))
 try {
     $infoStyle = @{}
     $successStyle = @{}
@@ -57,7 +61,7 @@ try {
         $infoStyle = @{ ForegroundColor = 'Cyan' }
         $successStyle = @{ ForegroundColor = 'Green' }
     }
-    $root = $env:UTILITIES_RELEASE_ROOT
+    $root = $env:UTILITIES_RELEASE_ROOT.TrimEnd('\')  # "...\" would escape the quote for git
     $tag = $env:UTILITIES_RELEASE_TAG
     $relativePaths = @(
         'vscode_related\output\user_settings.json'
@@ -75,6 +79,8 @@ try {
     if (-not (Test-Path -LiteralPath $profileExporter -PathType Leaf)) {
         throw "Missing VS Code profile exporter: $profileExporter"
     }
+    $pathChecker = Join-Path $root 'vscode_related\helper\check_local_paths.py'
+    if (-not (Test-Path -LiteralPath $pathChecker -PathType Leaf)) { throw "Missing path checker: $pathChecker" }
     if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) { throw 'Git is required.' }
     if ($tag -in @('major', 'minor')) {
         $bump = $tag.ToLowerInvariant()
@@ -105,20 +111,40 @@ try {
     if ($LASTEXITCODE -ne 0 -or $tag.StartsWith('-')) { throw 'Invalid release tag.' }
     $commit = & git.exe -C $root rev-parse --verify HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Cannot read the current Git commit.' }
-    $profileAsset = Join-Path $root 'vscode_related\output\vscode_profile.code-profile'
-    if (Get-Command python.exe -ErrorAction SilentlyContinue) {
-        & python.exe $profileExporter --output $profileAsset --overwrite
+    if (Get-Command python.exe -ErrorAction SilentlyContinue) { $python = @('python.exe') }
+    elseif (Get-Command py.exe -ErrorAction SilentlyContinue) { $python = @('py.exe', '-3') }
+    else { throw 'Python is required to prepare the release files.' }
+    $pythonExe, $pythonArgs = $python
+
+    # Find the release notes. A failed release may have dated the section already.
+    $changelog = Join-Path $root 'CHANGELOG.md'
+    $changelogText = ''
+    if (Test-Path -LiteralPath $changelog -PathType Leaf) { $changelogText = [IO.File]::ReadAllText($changelog) }
+    $notes = ''
+    $dateChangelog = $false
+    foreach ($heading in @([regex]::Escape($tag), 'unreleased')) {
+        $section = [regex]::Match($changelogText, ('(?ims)^## ' + $heading + '(?: [^\r\n]*)?\r?$(.*?)(?=^## |\z)'))
+        $notes = $section.Groups[1].Value.Trim()
+        if ($notes) { $dateChangelog = $heading -eq 'unreleased'; break }
     }
-    elseif (Get-Command py.exe -ErrorAction SilentlyContinue) {
-        & py.exe -3 $profileExporter --output $profileAsset --overwrite
-    }
-    else { throw 'Python is required to export the VS Code profile.' }
+
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $profileAsset = Join-Path $work 'vscode_profile.code-profile'
+    & $pythonExe @pythonArgs $profileExporter --output $profileAsset --overwrite
     if ($LASTEXITCODE -ne 0) { throw 'VS Code profile export failed; release was not created.' }
     $sources += $profileAsset
+    & $pythonExe @pythonArgs $pathChecker @sources
+    if ($LASTEXITCODE -ne 0) { throw 'Local paths would become public; nothing was published.' }
     Write-Host "Tag: $tag" @infoStyle
     Write-Host "Commit: $commit" @infoStyle
     Write-Host 'Assets (current local contents):' @infoStyle
     $sources | ForEach-Object { Write-Host ('  ' + $_) @infoStyle }
+    if ($notes) {
+        Write-Host 'Release notes from CHANGELOG.md:' @infoStyle
+        Write-Host $notes
+        if ($dateChangelog) { Write-Host "The unreleased section becomes $tag in a new commit." @infoStyle }
+    }
+    else { Write-Host "CHANGELOG.md has no notes for $tag; GitHub generates them." @infoStyle }
     if ($env:UTILITIES_RELEASE_DRY_RUN -eq '--dry-run') {
         Write-Host 'Dry run complete; nothing published.' @successStyle
         exit 0
@@ -126,17 +152,45 @@ try {
     if (-not (Get-Command gh.exe -ErrorAction SilentlyContinue)) {
         throw 'GitHub CLI is required. Install gh, then run gh auth login.'
     }
-    Write-Host 'Running the tests before publishing...' @infoStyle
-    & (Join-Path $root 'run_tests.bat')
-    if ($LASTEXITCODE -ne 0) { throw 'Tests failed; nothing was published.' }
     Push-Location -LiteralPath $root
     try {
         & gh.exe auth status --hostname github.com
         if ($LASTEXITCODE -ne 0) { throw 'GitHub authentication failed. Run gh auth login.' }
         $repo = & gh.exe repo view --json nameWithOwner --jq .nameWithOwner
         if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($repo)) { throw 'Cannot resolve the GitHub repository.' }
+        $existingTag = & git.exe ls-remote --tags origin "refs/tags/$tag"
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot read remote tags; nothing was published.' }
+        if ($existingTag) { throw "$tag already exists on GitHub." }
+        if ($dateChangelog) {
+            # The push below must send only the changelog commit.
+            & git.exe diff --quiet HEAD -- CHANGELOG.md
+            if ($LASTEXITCODE -ne 0) { throw 'CHANGELOG.md has uncommitted changes. Commit and push them first.' }
+            & git.exe fetch --quiet
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot read the current state from GitHub.' }
+            $upstream = & git.exe rev-parse --verify '@{upstream}'
+            if ($LASTEXITCODE -ne 0 -or $upstream -ne $commit) { throw 'The branch differs from GitHub. Push or pull first.' }
+        }
+        Write-Host 'Running the tests before publishing...' @infoStyle
+        & (Join-Path $root 'run_tests.bat')
+        if ($LASTEXITCODE -ne 0) { throw 'Tests failed; nothing was published.' }
+        if ($dateChangelog) {
+            $dated = "## $tag - " + (Get-Date).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+            $changelogText = ([regex]'(?im)^## unreleased[^\r\n]*').Replace($changelogText, $dated, 1)
+            [IO.File]::WriteAllText($changelog, $changelogText)
+            & git.exe commit --quiet -m "Release utilities $tag" -- CHANGELOG.md
+            if ($LASTEXITCODE -ne 0) { throw 'CHANGELOG.md was dated but not committed; nothing was published.' }
+            & git.exe push --quiet
+            if ($LASTEXITCODE -ne 0) { throw 'The changelog commit was not pushed; nothing was published. Push it, then rerun.' }
+            $commit = & git.exe rev-parse --verify HEAD
+        }
+        $notesArgs = @('--generate-notes')
+        if ($notes) {
+            $notesFile = Join-Path $work 'notes.md'
+            [IO.File]::WriteAllText($notesFile, $notes)
+            $notesArgs = @('--notes-file', $notesFile)
+        }
         # Upload to a draft first so an asset failure cannot publish a partial release.
-        & gh.exe release create $tag @sources --repo $repo --target $commit --title $tag --generate-notes --draft
+        & gh.exe release create $tag @sources --repo $repo --target $commit --title $tag @notesArgs --draft
         if ($LASTEXITCODE -ne 0) { throw 'Release creation/upload failed. An existing release was not overwritten; check GitHub for a partial draft.' }
         & gh.exe release edit $tag --repo $repo --draft=false
         if ($LASTEXITCODE -ne 0) { throw 'Assets uploaded, but publishing failed. The release remains a draft.' }
@@ -148,4 +202,7 @@ try {
 catch {
     [Console]::Error.WriteLine('Release failed: ' + $_.Exception.Message)
     exit 1
+}
+finally {
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }
